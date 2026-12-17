@@ -1,0 +1,21 @@
+{
+  "name": "@goat-io/code39-scanner",
+  "version": "0.7.0",
+  "description": "Dependency-free browser Code 39 scanning with SIMD, multi-frame reconstruction and adaptive close-up decoding.",
+  "type": "module",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/goat-io/code39-scanner.git" },
+  "keywords": ["barcode", "code39", "scanner", "wasm", "simd", "typescript", "camera"],
+  "exports": {
+    ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" },
+    "./engine": { "types": "./dist/engine.d.mts", "import": "./dist/engine.mjs" }
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "prepack": "npm run build && npm test",
+    "demo": "node scripts/serve.mjs"
+  },
+  "engines": { "node": ">=24" }
+}
