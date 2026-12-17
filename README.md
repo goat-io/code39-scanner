@@ -2,6 +2,10 @@
 
 **Fast, dependency-free Code 39 scanning for the browser.**
 
+### [Try the live demo](https://goat-io.github.io/code39-scanner/)
+
+Open on your phone or desktop and start scanning immediately — no installation required. [Advanced camera controls (V7 Lab)](https://goat-io.github.io/code39-scanner/examples/lab/).
+
 An on-device, MIT-licensed barcode engine designed for industrial inventory labels. Scan multiple barcodes at once, from a distance or close up, without a commercial SDK or cloud service.
 
 [![MIT license](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE) [![Version](https://img.shields.io/badge/version-0.7.0-61cfa0)](package.json) [![Runtime](https://img.shields.io/badge/runtime-browser%20%2B%20WASM-654ff0)](#architecture)
