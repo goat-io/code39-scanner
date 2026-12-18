@@ -6,6 +6,8 @@
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/goat-io/code39-scanner.git" },
   "keywords": ["barcode", "code39", "scanner", "wasm", "simd", "typescript", "camera"],
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
   "exports": {
     ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" },
     "./engine": { "types": "./dist/engine.d.mts", "import": "./dist/engine.mjs" }
