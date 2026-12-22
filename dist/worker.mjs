@@ -6,13 +6,13 @@ const references=new Map(),history=new Map();
 function luminance(rgba,w,h){const gray=new Uint8Array(w*h);for(let i=0,j=0;i<gray.length;i++,j+=4)gray[i]=(rgba[j]*77+rgba[j+1]*150+rgba[j+2]*29)>>8;return gray;}
 function overlaps(a,b){const dx=b.cx-a.cx,dy=b.cy-a.cy,u=dx*Math.cos(a.theta)+dy*Math.sin(a.theta),v=-dx*Math.sin(a.theta)+dy*Math.cos(a.theta);return Math.cos(2*(a.theta-b.theta))>.9&&Math.abs(v)<a.height*.65&&Math.abs(u)+b.width*.4<a.width*.6;}
 function remember(gray,w,h,r,frame){const p=makePatch(gray,w,h,r);if(p)references.set(r.value,{patch:p,frame});}
-function recoverSignals(gray,w,h,candidates,raw,format,frame,now){
+function recoverSignals(gray,w,h,candidates,raw,format,frame,now,historyMs=650){
  const found=[];
  // Only unresolved, bar-like regions are accumulated, with a small bounded history.
  for(const c of candidates.slice(0,5)){
   if(c.width<60||c.width/c.height<1.6||c.rank<9||raw.some(r=>geometryNear(r,c)||overlaps(r,c))||found.some(r=>geometryNear(r,c)||overlaps(r,c)))continue;
   const profile=extractProfile(gray,w,h,c,format);
-  let entry=[...history.values()].find(e=>e.frame!==frame&&now-e.time<650&&geometryNear(e.region,c));
+  let entry=[...history.values()].find(e=>e.frame!==frame&&now-e.time<historyMs&&geometryNear(e.region,c));
   if(!entry){entry={id:++nextHistoryId,entries:[],region:c,frame,time:now};history.set(entry.id,entry);}
   entry.region=c;entry.frame=frame;entry.time=now;entry.entries.push({profile,frame});
   entry.entries=entry.entries.slice(-5);
@@ -26,11 +26,11 @@ function recoverSignals(gray,w,h,candidates,raw,format,frame,now){
    entry.entries=[];
   }
  }
- for(const [id,e] of history)if(now-e.time>650||raw.some(r=>geometryNear(r,e.region)))history.delete(id);
+ for(const [id,e] of history)if(now-e.time>historyMs||raw.some(r=>geometryNear(r,e.region)))history.delete(id);
  while(history.size>12)history.delete(history.keys().next().value);
  return found;
 }
-self.onmessage=async({data:{rgba,regions,width,height,mode,format='inventory',closeUp=false,epoch=0}})=>{
+self.onmessage=async({data:{rgba,regions,width,height,mode,format='inventory',closeUp=false,epoch=0,historyMs=650}})=>{
  await ready;const start=performance.now(),frame=++seq;
  try {
   if(width!==lastWidth||height!==lastHeight||format!==lastFormat||epoch!==lastEpoch||mode!=='live'){
@@ -59,7 +59,7 @@ self.onmessage=async({data:{rgba,regions,width,height,mode,format='inventory',cl
   const result=scanFrame(gray,width,height,{tracks,trackOnly:false,format,closeUp});
   const direct=result.results.map(r=>({...r,source:'direct',evidence:[frame]}));
   for(const r of direct)remember(gray,width,height,r,frame);
-  const fused=mode==='live'?recoverSignals(gray,width,height,result.candidates,direct,format,frame,start):[];
+  const fused=mode==='live'?recoverSignals(gray,width,height,result.candidates,direct,format,frame,start,historyMs):[];
   tracks=direct;
   for(const [v,r] of references)if(frame-r.frame>12)references.delete(v);
   self.postMessage({...result,results:[...direct,...fused],width,height,ms:Math.round(performance.now()-start),mode,format,epoch,engine:engineType()});

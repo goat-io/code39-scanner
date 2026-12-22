@@ -80,6 +80,8 @@ export class Code39Scanner {
           callback = 0;
           lastVideoTime = -1;
           lastFull = 0;
+          cropStreak = 0;
+          avgFrameMs = 0;
           captureTime = 0;
           autoRes = 1440;
           emptyFrames = 0;
@@ -114,6 +116,7 @@ export class Code39Scanner {
           invalidate = ()       => {
     this.epoch++;
     this.lastFull = 0;
+    this.cropStreak = 0;
     this.cropTracks = [];
     this.votes.clear();
     this.zoomTarget = null;
@@ -158,7 +161,7 @@ export class Code39Scanner {
       this.worker.onerror = e => { this.stop(); this.options.onError?.(new Error(e.message || 'Scanner worker failed.')); };
       this.invalidate();
       this.autoRes = this.options.distance === 'close' ? 700 : 1440;
-      this.emptyFrames = this.strongFrames = 0;
+      this.emptyFrames = this.strongFrames = this.cropStreak = this.avgFrameMs = 0;
       this.lastCandidate = performance.now();
       this.active = true;
       this.loop();
@@ -233,9 +236,11 @@ export class Code39Scanner {
     const format = this.options.format ?? 'inventory', closeUp = this.options.distance === 'close';
     const now = performance.now();
     this.captureTime = now;
-    const envelope = { width: sw, height: sh, mode: 'live', format, closeUp, epoch: this.epoch };
-    // Track crops between frequent global scans; never return stale labels.
-    if (this.cropTracks.length && sw === this.trackW && sh === this.trackH && now - this.lastFull < 150) {
+    const historyMs = Math.min(2500, Math.max(650, Math.round(this.avgFrameMs * 3)));
+    const envelope = { width: sw, height: sh, mode: 'live', format, closeUp, epoch: this.epoch, historyMs };
+    // Track crops between global scans even on slower phones where full frames exceed 150 ms.
+    const cropBudgetMs = Math.max(200, this.avgFrameMs * 3);
+    if (this.cropTracks.length && sw === this.trackW && sh === this.trackH && this.cropStreak < 3 && now - this.lastFull < cropBudgetMs) {
       const plans = this.cropTracks.map(track => {
         const u = Math.abs(Math.cos(track.theta)), v = Math.abs(Math.sin(track.theta));
         const padding = Math.min(52, Math.max(14, track.width * .12));
@@ -251,6 +256,7 @@ export class Code39Scanner {
           return { ...r, rgba: this.cropCtx.getImageData(0, 0, r.w, r.h).data };
         });
         this.busy = true;
+        this.cropStreak++;
         worker.postMessage({ ...envelope, regions }, regions.map(r => r.rgba.buffer));
         return;
       }
@@ -260,6 +266,7 @@ export class Code39Scanner {
     const rgba = this.ctx.getImageData(0, 0, sw, sh).data;
     this.busy = true;
     this.lastFull = now;
+    this.cropStreak = 0;
     worker.postMessage({ ...envelope, rgba }, [rgba.buffer]);
   }
 
@@ -269,30 +276,36 @@ export class Code39Scanner {
     const current = [...unique.values()], accepted            = [];
     this.cropTracks = current.filter(r => r.source !== 'fusion');
     this.trackW = data.width; this.trackH = data.height;
-    if (data.needsFull) this.lastFull = 0;
+    const now = performance.now();
+    const frameMs = Math.max(0, now - this.captureTime);
+    if (!data.tracked) this.avgFrameMs = this.avgFrameMs ? this.avgFrameMs * .7 + frameMs * .3 : frameMs;
+    if (data.needsFull) { this.lastFull = 0; this.cropStreak = 0; }
     if (typeof this.options.resolution !== 'number') {
+      const slowCap = this.avgFrameMs > 380 ? 700 : this.avgFrameMs > 200 ? 1080 : 1920;
+      const closeCap = this.avgFrameMs > 160 ? 700 : 1080;
       if (!current.length) {
         this.emptyFrames++; this.strongFrames = 0;
-        if (this.emptyFrames >= 4) this.autoRes = this.options.distance === 'close' ? 1440 : 1920;
+        if (this.emptyFrames >= 4) this.autoRes = Math.min(this.options.distance === 'close' ? closeCap : 1920, slowCap);
       } else {
         this.emptyFrames = 0;
         const min = Math.min(data.width, data.height), first = current[0] ;
         if (this.options.distance !== 'close' && current.length === 1 && first.reduced && first.width > min * .40) {
           this.autoRes = 700; this.strongFrames = 0;
-        } else if (this.options.distance !== 'close' && this.autoRes === 700 && (current.length > 1 || first.width < min * .32)) this.autoRes = 1440;
+        } else if (this.options.distance !== 'close' && this.autoRes === 700 && (current.length > 1 || first.width < min * .32)) this.autoRes = Math.min(1440, slowCap);
         this.strongFrames = current.every(r => r.score > .84 && r.width > 150) ? this.strongFrames + 1 : 0;
-        if (this.strongFrames >= 15 && this.autoRes !== 700) this.autoRes = this.options.distance === 'close' ? 700 : 1440;
+        if (this.strongFrames >= 15 && this.autoRes !== 700) this.autoRes = Math.min(this.options.distance === 'close' ? 700 : 1440, slowCap);
       }
+      if (this.autoRes > slowCap) this.autoRes = slowCap;
     }
-    const now = performance.now();
+    const voteWindow = Math.min(4000, Math.max(1400, Math.round(this.avgFrameMs * 4)));
     for (const r of current) {
       if (this.seen.has(r.value)) continue;
-      const outcome = confirmEvidence(this.votes.get(r.value), r, now, this.epoch, this.options.format ?? 'inventory', !!this.options.checkDigit);
+      const outcome = confirmEvidence(this.votes.get(r.value), r, now, this.epoch, this.options.format ?? 'inventory', !!this.options.checkDigit, voteWindow);
       if (outcome.record) this.votes.set(r.value, outcome.record);
       if (outcome.confirmed) { this.seen.set(r.value, r); accepted.push(r); }
     }
-    for (const [value, vote] of this.votes) if (now - vote.time > 1400) this.votes.delete(value);
-    this.options.onFrame?.({ codes: current.map(r => ({ ...r, confirmed: this.seen.has(r.value) })), width: data.width, height: data.height, decodeMs: data.ms, totalMs: now - this.captureTime, engine: data.engine });
+    for (const [value, vote] of this.votes) if (now - vote.time > voteWindow) this.votes.delete(value);
+    this.options.onFrame?.({ codes: current.map(r => ({ ...r, confirmed: this.seen.has(r.value) })), width: data.width, height: data.height, decodeMs: data.ms, totalMs: frameMs, engine: data.engine });
     if (accepted.length) this.options.onScan?.(accepted);
     this.updateAutoZoom(current, data);
   }
