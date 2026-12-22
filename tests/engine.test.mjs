@@ -40,4 +40,14 @@ for(const c of '*555035*'){
 const closeResult=scanFrame(close,cw,ch).results.find(r=>r.value==='555035');
 assert.ok(closeResult,'Distorted wide barcode must decode');
 assert.equal(scanRegion(close,cw,ch,closeResult,closeResult,'inventory',true)?.value,'555035');
-console.log('Wide, nonuniform barcode and fresh-frame verification passed.');
+// Soft/defocused close-up barcode (simulating an older phone lens without macro focus).
+const blurred=new Uint8Array(cw*ch);
+for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
+ let s=0,c=0;for(let dx=-4;dx<=4;dx++){const xx=Math.max(0,Math.min(cw-1,x+dx));s+=close[y*cw+xx];c++;}
+ blurred[y*cw+x]=Math.round(s/c);
+}
+assert.ok(scanFrame(blurred,cw,ch,{closeUp:true}).results.some(r=>r.value==='555035'),'Defocused close-up barcode must decode');
+// Adaptive vote window allows slow devices (>1400 ms between frames) to confirm.
+const slowVote=confirmEvidence(null,raw,0,1,'inventory',false,3000);
+assert.equal(confirmEvidence(slowVote.record,{...raw,evidence:[2]},1800,1,'inventory',false,3000).confirmed,true);
+console.log('Wide, nonuniform, defocused close-up and adaptive-window verification passed.');

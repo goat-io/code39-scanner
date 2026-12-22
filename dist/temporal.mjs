@@ -56,7 +56,7 @@ export function trackMotion(gray,w,h,track,reference){
 }
 export function geometryNear(a,b){const dx=a.cx-b.cx,dy=a.cy-b.cy;return Math.hypot(dx,dy)<Math.max(16,Math.min(a.width,b.width)*.30)&&Math.cos(2*(a.theta-b.theta))>.9&&Math.abs(a.width-b.width)<Math.max(a.width,b.width)*.35;}
 // Confirmation logic is pure and testable. Independent groups cannot reuse earlier frames.
-export function confirmEvidence(previous,result,now,epoch,format='inventory',checkDigit=false){
+export function confirmEvidence(previous,result,now,epoch,format='inventory',checkDigit=false,windowMs=1400){
  const value=result.value;
  const expected=format==='inventory'?/^\d{6}$/:/^[0-9A-Z .$/+%\-]+$/;
  if(!expected.test(value)||result.score<.78)return{record:previous??null,confirmed:false};
@@ -66,7 +66,7 @@ export function confirmEvidence(previous,result,now,epoch,format='inventory',che
   let sum=0;for(const c of value.slice(0,-1)){const n=symbols.indexOf(c);if(n<0)return{record:previous??null,confirmed:false};sum+=n;}
   if(symbols[sum%43]!==value.at(-1))return{record:previous??null,confirmed:false};
  }
- const prev=previous&&now-previous.time<1400&&previous.epoch===epoch?previous:{ids:new Set(),groups:0,raw:0,strong:0,time:now,epoch};
+ const prev=previous&&now-previous.time<windowMs&&previous.epoch===epoch?previous:{ids:new Set(),groups:0,raw:0,strong:0,time:now,epoch};
  const ids=result.evidence??[];if(!ids.length||ids.some(id=>prev.ids.has(id)))return{record:prev,confirmed:false};
  const fused=result.source==='fusion';
  if(fused&&(ids.length<3||result.score<.82||result.margin<.09))return{record:prev,confirmed:false};

@@ -58,7 +58,7 @@ function softProfile(input,seed=null,fast=false,edge=false,allowWeak=false){
    for(let k=1;k<=6;k++){sample(a,st,pitch,k,out);let mx=-1,second=-1,digit=0;for(let d=0;d<10;d++){const v=dot(out,patterns[d]);if(v>mx){second=mx;mx=v;digit=d;}else if(v>second)second=v;}value+=digit;sum+=mx;min=Math.min(min,mx);margin=Math.min(margin,mx-second);}
    const score=sum/8;if(!best||score>best.score)best={value,score,min,margin,start:st,end:en,reverse:seed.reverse,t:seed.t};
   }
-  if(valid(best)&&best.value===seed.value&&best.margin>.07)return best;
+  if(valid(best)&&best.value===seed.value&&best.margin>.035)return best;
   return null;
  }
 
@@ -175,7 +175,7 @@ export function decodeGeneral(profile){
  return [...found.values()].filter(x=>x.n>=2&&x.score>.75).sort((a,b)=>b.n-a.n||b.score-a.score)[0]??null;
 }
 export function decodeProfile(input,seed=null,format='inventory',verifyOnly=false){
- if(seed?.t!==undefined){const tracked=softProfile(input,seed,true);if(tracked?.value===seed.value&&tracked.score>.80)return tracked;if(verifyOnly)return null;}
+ if(seed?.t!==undefined){const tracked=softProfile(input,seed,true);if(tracked?.value===seed.value&&tracked.score>=.78)return tracked;if(verifyOnly)return null;}
  if(format==='standard')return decodeGeneral(input);
  const general=decodeGeneral(input);
  if(general&&/^\d{6}$/.test(general.value))return general;
@@ -212,7 +212,8 @@ export function locate(gray,w,h,threshold=11,minTile=8){
   const width=maxU-minU+tile,height=maxV-minV+tile;
   if(width<tile*4.5||width/height<1.6||width/height>20)continue;
   const u=(minU+maxU)/2,v=(minV+maxV)/2;
-  cand.push({cx:u*ux+v*vx,cy:u*uy+v*vy,theta,width:width+tile*2,height,rank:q.length*(Math.hypot(sx,sy)/sw)});
+  const pad=Math.max(tile*2,width*.14);
+  cand.push({cx:u*ux+v*vx,cy:u*uy+v*vy,theta,width:width+pad,height,rank:q.length*(Math.hypot(sx,sy)/sw)});
  }
  // Combine fragments along the same barcode axis; retain originals as fallback.
  const merged=[];
@@ -228,10 +229,10 @@ export function locate(gray,w,h,threshold=11,minTile=8){
  return [...merged,...cand].sort((a,b)=>b.rank-a.rank).slice(0,14);
 }
 function pixel(a,w,h,x,y){if(x<0||y<0||x>=w-1||y>=h-1)return 230;const X=x|0,Y=y|0,f=x-X,g=y-Y,p=Y*w+X;return (a[p]*(1-f)+a[p+1]*f)*(1-g)+(a[p+w]*(1-f)+a[p+w+1]*f)*g;}
-export function extractProfile(gray,w,h,c,format='inventory'){
+export function extractProfile(gray,w,h,c,format='inventory',bandScale=.045){
  const theta=c.theta,ux=Math.cos(theta),uy=Math.sin(theta),vx=-uy,vy=ux;
  const profile=new Float32Array(format==='standard'?Math.min(1600,Math.max(720,Math.round(c.width*2))):360);
- for(let i=0;i<profile.length;i++){const u=(i/(profile.length-1)-.5)*c.width;let s=0;for(let j=-5;j<=5;j++){const v=j*c.height*.045;s+=pixel(gray,w,h,c.cx+u*ux+v*vx,c.cy+u*uy+v*vy);}profile[i]=s/11;}
+ for(let i=0;i<profile.length;i++){const u=(i/(profile.length-1)-.5)*c.width;let s=0;for(let j=-5;j<=5;j++){const v=j*c.height*bandScale;s+=pixel(gray,w,h,c.cx+u*ux+v*vx,c.cy+u*uy+v*vy);}profile[i]=s/11;}
  return profile;
 }
 export function decodeRegionProfile(profile,w,h,c,seed=null,format='inventory',verifyOnly=false){
@@ -258,12 +259,15 @@ function scanElasticRegion(gray,w,h,c){
  }
  return null;
 }
-export function scanRegion(gray,w,h,c,seed=null,format='inventory',verifyOnly=false){
+export function scanRegion(gray,w,h,c,seed=null,format='inventory',verifyOnly=false,tryStrip=true){
  if(format==='inventory'&&(seed?.elastic||(!verifyOnly&&c.width>=Math.min(w,h)*.40&&c.rank>=25))){
   const elastic=scanElasticRegion(gray,w,h,c);if(elastic&&(!verifyOnly||elastic.value===seed?.value))return elastic;
   if(verifyOnly&&seed?.elastic)return null;
  }
- return decodeRegionProfile(extractProfile(gray,w,h,c,format),w,h,c,seed,format,verifyOnly);
+ const direct=decodeRegionProfile(extractProfile(gray,w,h,c,format),w,h,c,seed,format,verifyOnly);
+ if(direct||verifyOnly||!tryStrip||c.width<Math.min(w,h)*.30)return direct;
+ // Curved or slightly tilted close-up labels smear under wide vertical averaging; retry a tight center strip once.
+ return decodeRegionProfile(extractProfile(gray,w,h,c,format,.018),w,h,c,seed,format,false);
 }
 // A close barcode may have unevenly faded bars or a slightly curved label.
 // Search adjacent bands and modest orientation offsets only after the normal fit fails.
@@ -276,7 +280,7 @@ function recoverWide(gray,w,h,c,format){
  ];
  for(const [angle,band,pad] of variants){
   const shift=band*c.height,r={...c,theta:theta+angle,cx:c.cx-shift*uy,cy:c.cy+shift*ux,width:c.width*pad};
-  const d=scanRegion(gray,w,h,r,null,format);
+  const d=scanRegion(gray,w,h,r,null,format,false,false);
   if(d&&d.score>=.80&&d.margin>=.08&&d.min>=.60)return{...d,...r};
  }
  return null;
@@ -347,16 +351,27 @@ export function scanFrame(gray,w,h,options={}){
   let lo=0,hi=255,total=0;while(lo<255&&(total+=hist[lo])<count*.025)lo++;total=0;while(hi>lo&&(total+=hist[hi])<count*.025)hi--;
   if(hi-lo<100&&hi-lo>10){const low=scanFrameCore(gray,w,h,{...options,lowContrast:true});if(low.results.length)return low;}
  }
- if(options.closeUp&&max>850){const quick=pyramidScan(gray,w,h,options,700);if(quick.results.length)return quick;}
- const tryPyramid=max>850&&!options.closeUp&&!options.trackOnly;
+ if(options.closeUp){
+  if(max>850){const quick=pyramidScan(gray,w,h,options,700);if(quick.results.length)return quick;}
+  const tryCoarse=max>=520;
+  const result=scanFrameCore(gray,w,h,{...options,deferRecovery:tryCoarse});
+  if(result.results.length)return result;
+  // Heavily defocused close-ups on lenses without macro focus sharpen at a coarser pyramid level.
+  if(tryCoarse){
+   const coarse=pyramidScan(gray,w,h,options,420);
+   if(coarse.results.length)return coarse;
+   return scanFrameCore(gray,w,h,options);
+  }
+  return result;
+ }
+ const tryPyramid=max>850&&!options.trackOnly;
  const result=scanFrameCore(gray,w,h,{...options,deferRecovery:tryPyramid});
  if(!result.results.length&&tryPyramid){
   const recovery=pyramidScan(gray,w,h,options,700);
-  if(recovery.results.length===1&&recovery.results[0].width>Math.min(w,h)*.42)return recovery;
-  const full=scanFrameCore(gray,w,h,options);
-  const known=new Set(full.results.map(r=>r.value));
-  for(const candidate of recovery.results)if(!known.has(candidate.value))full.results.push(candidate);
-  return full;
+  if(recovery.results.length)return recovery;
+  const coarse=pyramidScan(gray,w,h,options,420);
+  if(coarse.results.length)return coarse;
+  return scanFrameCore(gray,w,h,options);
  }
  return result;
 }
