@@ -47,6 +47,15 @@ for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
  blurred[y*cw+x]=Math.round(s/c);
 }
 assert.ok(scanFrame(blurred,cw,ch,{closeUp:true}).results.some(r=>r.value==='555035'),'Defocused close-up barcode must decode');
+// Wide close-up at 640x480 where wide bars/spaces exceed 1 locate tile (8px).
+const gw=640,gh=480,gapClose=new Uint8Array(gw*gh).fill(225);
+let gx=80;
+for(const c of '*557908*'){
+ const p=codes[chars.indexOf(c)];
+ for(let j=0;j<9;j++){const len=p&(1<<(8-j))?10.5:4.2;if(!(j%2))for(let y=200;y<280;y++)gapClose.fill(25,y*gw+Math.round(gx),y*gw+Math.round(gx+len));gx+=len;}
+ gx+=4.2;
+}
+assert.ok(scanFrame(gapClose,gw,gh,{closeUp:true}).results.some(r=>r.value==='557908'),'Close-up with >1-tile wide bars/spaces must decode');
 // Adaptive vote window allows slow devices (>1400 ms between frames) to confirm.
 const slowVote=confirmEvidence(null,raw,0,1,'inventory',false,3000);
 assert.equal(confirmEvidence(slowVote.record,{...raw,evidence:[2]},1800,1,'inventory',false,3000).confirmed,true);

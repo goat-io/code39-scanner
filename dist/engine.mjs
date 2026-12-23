@@ -188,7 +188,7 @@ export function decodeProfile(input,seed=null,format='inventory',verifyOnly=fals
  return full??fast??focused;
 }
 // Structure tensor on small blocks: repeated parallel edges form candidate regions.
-export function locate(gray,w,h,threshold=11,minTile=8){
+export function locate(gray,w,h,threshold=11,minTile=8,minCoh=.57){
  const tile=Math.max(minTile,Math.round(Math.min(w,h)/95)),nx=Math.ceil(w/tile),ny=Math.ceil(h/tile),n=nx*ny;
  const xx=new Float32Array(n),yy=new Float32Array(n),xy=new Float32Array(n),count=new Uint16Array(n);
  for(let ty=0;ty<ny;ty++)for(let tx=0;tx<nx;tx++){
@@ -198,12 +198,18 @@ export function locate(gray,w,h,threshold=11,minTile=8){
  }
  const active=new Uint8Array(n),angle=new Float32Array(n),power=new Float32Array(n);
  for(let i=0;i<n;i++){const e=xx[i]+yy[i],a=xx[i]-yy[i],b=2*xy[i],coh=Math.hypot(a,b)/(e+.001);
-  angle[i]=Math.atan2(b,a)/2;power[i]=Math.sqrt(e/(count[i]||1));if(coh>.57&&power[i]>threshold)active[i]=1;
+  angle[i]=Math.atan2(b,a)/2;power[i]=Math.sqrt(e/(count[i]||1));if(coh>minCoh&&power[i]>threshold)active[i]=1;
  }
  const cand=[];
  for(let i=0;i<n;i++){if(active[i]!==1)continue;const q=[i];active[i]=2;let sx=0,sy=0,sw=0;
-  for(let k=0;k<q.length;k++){const a=q[k],x=a%nx,y=Math.floor(a/nx),p=power[a];sx+=p*Math.cos(2*angle[a]);sy+=p*Math.sin(2*angle[a]);sw+=p;
-   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=nx||Y>=ny)continue;const j=Y*nx+X;if(active[j]===1&&Math.cos(2*(angle[a]-angle[j]))>.60){active[j]=2;q.push(j);}}
+  for(let k=0;k<q.length;k++){const a=q[k],x=a%nx,y=Math.floor(a/nx),p=power[a],ca=Math.cos(angle[a]),sa=Math.sin(angle[a]);sx+=p*Math.cos(2*angle[a]);sy+=p*Math.sin(2*angle[a]);sw+=p;
+   // Connect immediate 8-neighbors plus 1-tile bridges along the barcode axis (wide bars/spaces in close-ups).
+   for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+    if(!dx&&!dy)continue;
+    if((dx<-1||dx>1||dy<-1||dy>1)&&Math.abs(dx*ca+dy*sa)/Math.hypot(dx,dy)<.78)continue;
+    const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=nx||Y>=ny)continue;const j=Y*nx+X;
+    if(active[j]===1&&Math.cos(2*(angle[a]-angle[j]))>.60){active[j]=2;q.push(j);}
+   }
   }
   if(q.length<5||q.length>n*.78||Math.hypot(sx,sy)/(sw||1)<.70)continue;
   const theta=Math.atan2(sy,sx)/2,ux=Math.cos(theta),uy=Math.sin(theta),vx=-uy,vy=ux;
@@ -212,7 +218,7 @@ export function locate(gray,w,h,threshold=11,minTile=8){
   const width=maxU-minU+tile,height=maxV-minV+tile;
   if(width<tile*4.5||width/height<1.6||width/height>20)continue;
   const u=(minU+maxU)/2,v=(minV+maxV)/2;
-  const pad=Math.max(tile*2,width*.14);
+  const pad=Math.max(tile*2,width*.10);
   cand.push({cx:u*ux+v*vx,cy:u*uy+v*vy,theta,width:width+pad,height,rank:q.length*(Math.hypot(sx,sy)/sw)});
  }
  // Combine fragments along the same barcode axis; retain originals as fallback.
@@ -300,7 +306,7 @@ function scanFrameCore(gray,w,h,{tracks=[],trackOnly=false,format='inventory',ad
  candidates=locate(gray,w,h,closeUp||lowContrast?5.5:11);
  // Adaptive lower gradient threshold in low-contrast or dim scenes.
  if(adaptive&&candidates.length===0&&!closeUp&&!lowContrast)candidates=locate(gray,w,h,5.5);
- if(!candidates.length)candidates=locate(gray,w,h,5.5,Math.max(14,Math.round(Math.min(w,h)/48)));
+ if(!candidates.length)candidates=locate(gray,w,h,5.5,Math.max(14,Math.round(Math.min(w,h)/48)),.42);
  for(const c of candidates){
   if(results.some(r=>sameRegion(r,c)||containsRegion(r,c)))continue;
   const seed=tracks.find(t=>sameRegion(t,c));const d=scanRegion(gray,w,h,c,seed,format);

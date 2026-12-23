@@ -282,7 +282,7 @@ export class Code39Scanner {
     if (data.needsFull) { this.lastFull = 0; this.cropStreak = 0; }
     if (typeof this.options.resolution !== 'number') {
       const slowCap = this.avgFrameMs > 380 ? 700 : this.avgFrameMs > 200 ? 1080 : 1920;
-      const closeCap = this.avgFrameMs > 160 ? 700 : 1080;
+      const closeCap = this.avgFrameMs > 300 ? 700 : 1080;
       if (!current.length) {
         this.emptyFrames++; this.strongFrames = 0;
         if (this.emptyFrames >= 4) this.autoRes = Math.min(this.options.distance === 'close' ? closeCap : 1920, slowCap);
