@@ -129,9 +129,10 @@ export class Code39Scanner {
     const ticket = ++this.generation;
     this.starting = true;
     try {
+      const closeMode = this.options.distance === 'close';
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { ...(this.options.deviceId ? { deviceId: { exact: this.options.deviceId } } : { facingMode: { ideal: 'environment' } }),
-          width: { ideal: 1920 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } }, audio: false
+          width: { ideal: closeMode ? 1280 : 1920 }, height: { ideal: closeMode ? 960 : 1440 }, frameRate: { ideal: 30 } }, audio: false
       });
       if (ticket !== this.generation) { stream.getTracks().forEach(t => t.stop()); return; }
       this.stream = stream;
@@ -237,7 +238,9 @@ export class Code39Scanner {
     const now = performance.now();
     this.captureTime = now;
     const historyMs = Math.min(2500, Math.max(650, Math.round(this.avgFrameMs * 3)));
-    const envelope = { width: sw, height: sh, mode: 'live', format, closeUp, epoch: this.epoch, historyMs };
+    // Cap per-frame work on live video so noisy/half-cut frames yield quickly to fresh camera frames.
+    const budgetMs = this.avgFrameMs > 220 ? 220 : 180;
+    const envelope = { width: sw, height: sh, mode: 'live', format, closeUp, epoch: this.epoch, historyMs, budgetMs };
     // Track crops between global scans even on slower phones where full frames exceed 150 ms.
     const cropBudgetMs = Math.max(200, this.avgFrameMs * 3);
     if (this.cropTracks.length && sw === this.trackW && sh === this.trackH && this.cropStreak < 3 && now - this.lastFull < cropBudgetMs) {
