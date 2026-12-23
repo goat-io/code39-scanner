@@ -12,7 +12,7 @@ import { confirmEvidence } from './temporal.mjs';
  
                             
                                                          
-                                                                                   
+                                                                                                        
  
                                  
                           
@@ -34,7 +34,7 @@ import { confirmEvidence } from './temporal.mjs';
  
                                                                                                                
                      
-                                                                                   
+                                                                                                        
                                                                                                     
   
                                                          
@@ -82,6 +82,8 @@ export class Code39Scanner {
           lastFull = 0;
           cropStreak = 0;
           avgFrameMs = 0;
+          searchPulse = 0;
+          pendingRoi                                                                = null;
           captureTime = 0;
           autoRes = 1440;
           emptyFrames = 0;
@@ -117,6 +119,8 @@ export class Code39Scanner {
     this.epoch++;
     this.lastFull = 0;
     this.cropStreak = 0;
+    this.searchPulse = 0;
+    this.pendingRoi = null;
     this.cropTracks = [];
     this.votes.clear();
     this.zoomTarget = null;
@@ -260,9 +264,25 @@ export class Code39Scanner {
         });
         this.busy = true;
         this.cropStreak++;
+        this.pendingRoi = null;
         worker.postMessage({ ...envelope, regions }, regions.map(r => r.rgba.buffer));
         return;
       }
+    }
+    // On slow devices, alternate a fast center-ROI search (~45% of pixels) with full-frame scans.
+    const useCenterRoi = this.avgFrameMs > 220 && !this.cropTracks.length && (this.searchPulse++ % 2 === 1);
+    if (useCenterRoi) {
+      const rw = Math.max(64, Math.round(sw * .72)), rh = Math.max(64, Math.round(sh * .62));
+      const rx = Math.floor((sw - rw) / 2), ry = Math.floor((sh - rh) / 2);
+      resize(this.crop, rw, rh);
+      this.cropCtx.drawImage(video, rx * w / sw, ry * h / sh, rw * w / sw, rh * h / sh, 0, 0, rw, rh);
+      const rgba = this.cropCtx.getImageData(0, 0, rw, rh).data;
+      this.busy = true;
+      this.lastFull = now;
+      this.cropStreak = 0;
+      this.pendingRoi = { x: rx, y: ry, fullW: sw, fullH: sh };
+      worker.postMessage({ ...envelope, width: rw, height: rh, rgba }, [rgba.buffer]);
+      return;
     }
     resize(this.canvas, sw, sh);
     this.ctx.drawImage(video, 0, 0, sw, sh);
@@ -270,28 +290,37 @@ export class Code39Scanner {
     this.busy = true;
     this.lastFull = now;
     this.cropStreak = 0;
+    this.pendingRoi = null;
     worker.postMessage({ ...envelope, rgba }, [rgba.buffer]);
   }
 
           handle(data              )       {
+    const roi = this.pendingRoi;
+    this.pendingRoi = null;
+    const frameW = roi ? roi.fullW : data.width;
+    const frameH = roi ? roi.fullH : data.height;
+    const shift =                          (item   )    => roi ? { ...item, cx: item.cx + roi.x, cy: item.cy + roi.y } : item;
     const unique = new Map                 ();
-    for (const r of data.results ?? []) if ((unique.get(r.value)?.score ?? -1) < r.score) unique.set(r.value, r);
+    for (const raw of data.results ?? []) {
+      const r = shift(raw);
+      if ((unique.get(r.value)?.score ?? -1) < r.score) unique.set(r.value, r);
+    }
     const current = [...unique.values()], accepted            = [];
     this.cropTracks = current.filter(r => r.source !== 'fusion');
-    this.trackW = data.width; this.trackH = data.height;
+    this.trackW = frameW; this.trackH = frameH;
     const now = performance.now();
     const frameMs = Math.max(0, now - this.captureTime);
-    if (!data.tracked) this.avgFrameMs = this.avgFrameMs ? this.avgFrameMs * .7 + frameMs * .3 : frameMs;
+    if (!data.tracked && !roi) this.avgFrameMs = this.avgFrameMs ? this.avgFrameMs * .7 + frameMs * .3 : frameMs;
     if (data.needsFull) { this.lastFull = 0; this.cropStreak = 0; }
     if (typeof this.options.resolution !== 'number') {
-      const slowCap = this.avgFrameMs > 380 ? 700 : this.avgFrameMs > 200 ? 1080 : 1920;
-      const closeCap = this.avgFrameMs > 300 ? 700 : 1080;
+      const slowCap = this.avgFrameMs > 380 ? 540 : this.avgFrameMs > 240 ? 700 : this.avgFrameMs > 160 ? 1080 : 1920;
+      const closeCap = this.avgFrameMs > 280 ? 540 : this.avgFrameMs > 180 ? 700 : 1080;
       if (!current.length) {
         this.emptyFrames++; this.strongFrames = 0;
         if (this.emptyFrames >= 4) this.autoRes = Math.min(this.options.distance === 'close' ? closeCap : 1920, slowCap);
       } else {
         this.emptyFrames = 0;
-        const min = Math.min(data.width, data.height), first = current[0] ;
+        const min = Math.min(frameW, frameH), first = current[0] ;
         if (this.options.distance !== 'close' && current.length === 1 && first.reduced && first.width > min * .40) {
           this.autoRes = 700; this.strongFrames = 0;
         } else if (this.options.distance !== 'close' && this.autoRes === 700 && (current.length > 1 || first.width < min * .32)) this.autoRes = Math.min(1440, slowCap);
@@ -308,9 +337,9 @@ export class Code39Scanner {
       if (outcome.confirmed) { this.seen.set(r.value, r); accepted.push(r); }
     }
     for (const [value, vote] of this.votes) if (now - vote.time > voteWindow) this.votes.delete(value);
-    this.options.onFrame?.({ codes: current.map(r => ({ ...r, confirmed: this.seen.has(r.value) })), width: data.width, height: data.height, decodeMs: data.ms, totalMs: frameMs, engine: data.engine });
+    this.options.onFrame?.({ codes: current.map(r => ({ ...r, confirmed: this.seen.has(r.value) })), width: frameW, height: frameH, decodeMs: data.ms, totalMs: frameMs, engine: data.engine, brightness: data.brightness });
     if (accepted.length) this.options.onScan?.(accepted);
-    this.updateAutoZoom(current, data);
+    this.updateAutoZoom(current, roi ? { ...data, width: frameW, height: frameH, candidates: (data.candidates ?? []).map(shift) } : data);
   }
 
           async applyAutoZoom(desired        )                {
