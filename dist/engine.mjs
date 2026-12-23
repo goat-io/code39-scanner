@@ -201,15 +201,30 @@ export function decodeProfile(input,seed=null,format='inventory',verifyOnly=fals
  return full??fast??focused;
 }
 // Structure tensor on small blocks: repeated parallel edges form candidate regions.
-export function locate(gray,w,h,threshold=11,minTile=8,minCoh=.57){
+function computeTensor(gray,w,h,minTile=8){
  const tile=Math.max(minTile,Math.round(Math.min(w,h)/95)),nx=Math.ceil(w/tile),ny=Math.ceil(h/tile),n=nx*ny;
  const xx=new Float32Array(n),yy=new Float32Array(n),xy=new Float32Array(n),count=new Uint16Array(n);
+ // Checkerboard sampling on >=8px tiles halves gradient work while covering every row and column (no bar aliasing).
+ const step=tile>=8?2:1;
  for(let ty=0;ty<ny;ty++)for(let tx=0;tx<nx;tx++){
   const i=ty*nx+tx,x0=Math.max(1,tx*tile),x1=Math.min(w-1,(tx+1)*tile),y0=Math.max(1,ty*tile),y1=Math.min(h-1,(ty+1)*tile);
-  let a=0,b=0,c=0;for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const p=y*w+x,gx=gray[p+1]-gray[p-1],gy=gray[p+w]-gray[p-w];a+=gx*gx;b+=gy*gy;c+=gx*gy;}
-  xx[i]=a;yy[i]=b;xy[i]=c;count[i]=(x1-x0)*(y1-y0);
+  let a=0,b=0,c=0,cnt=0;
+  for(let y=y0;y<y1;y++)for(let x=x0+(step>1?(y&1):0);x<x1;x+=step){const p=y*w+x,gx=gray[p+1]-gray[p-1],gy=gray[p+w]-gray[p-w];a+=gx*gx;b+=gy*gy;c+=gx*gy;cnt++;}
+  xx[i]=a;yy[i]=b;xy[i]=c;count[i]=cnt;
  }
- const active=new Uint8Array(n),angle=new Float32Array(n),power=new Float32Array(n);
+ return{tile,nx,ny,xx,yy,xy,count};
+}
+function coarsenTensor(t){
+ const nx=Math.ceil(t.nx/2),ny=Math.ceil(t.ny/2),n=nx*ny;
+ const xx=new Float32Array(n),yy=new Float32Array(n),xy=new Float32Array(n),count=new Uint16Array(n);
+ for(let ty=0;ty<t.ny;ty++)for(let tx=0;tx<t.nx;tx++){
+  const src=ty*t.nx+tx,dst=(ty>>1)*nx+(tx>>1);
+  xx[dst]+=t.xx[src];yy[dst]+=t.yy[src];xy[dst]+=t.xy[src];count[dst]+=t.count[src];
+ }
+ return{tile:t.tile*2,nx,ny,xx,yy,xy,count};
+}
+function locateFromTensor({tile,nx,ny,xx,yy,xy,count},threshold=11,minCoh=.57){
+ const n=nx*ny,active=new Uint8Array(n),angle=new Float32Array(n),power=new Float32Array(n);
  for(let i=0;i<n;i++){const e=xx[i]+yy[i],a=xx[i]-yy[i],b=2*xy[i],coh=Math.hypot(a,b)/(e+.001);
   angle[i]=Math.atan2(b,a)/2;power[i]=Math.sqrt(e/(count[i]||1));if(coh>minCoh&&power[i]>threshold)active[i]=1;
  }
@@ -246,6 +261,9 @@ export function locate(gray,w,h,threshold=11,minTile=8,minCoh=.57){
   merged.push({cx:a.cx+m*mu,cy:a.cy+m*mv,theta,width:right-left,height:Math.max(a.height,b.height),rank:a.rank+b.rank,merged:true});
  }
  return [...merged,...cand].sort((a,b)=>b.rank-a.rank).slice(0,14);
+}
+export function locate(gray,w,h,threshold=11,minTile=8,minCoh=.57){
+ return locateFromTensor(computeTensor(gray,w,h,minTile),threshold,minCoh);
 }
 function pixel(a,w,h,x,y){if(x<0||y<0||x>=w-1||y>=h-1)return 230;const X=x|0,Y=y|0,f=x-X,g=y-Y,p=Y*w+X;return (a[p]*(1-f)+a[p+1]*f)*(1-g)+(a[p+w]*(1-f)+a[p+w+1]*f)*g;}
 export function extractProfile(gray,w,h,c,format='inventory',bandScale=.045){
@@ -349,10 +367,11 @@ function scanFrameCore(gray,w,h,{tracks=[],trackOnly=false,format='inventory',ad
   for(const t of tracks){let d=scanRegion(gray,w,h,t,t,format);if(d&&d.value===t.value)results.push({...t,...d});}
   if(results.length===tracks.length)return{results,candidates:tracks,tracked:true};
  }
- candidates=locate(gray,w,h,closeUp||lowContrast?5.5:11);
- // Adaptive lower gradient threshold in low-contrast or dim scenes.
- if(adaptive&&candidates.length===0&&!closeUp&&!lowContrast)candidates=locate(gray,w,h,5.5);
- if(!candidates.length)candidates=locate(gray,w,h,5.5,Math.max(14,Math.round(Math.min(w,h)/48)),.42);
+ const tensor=computeTensor(gray,w,h,8);
+ candidates=locateFromTensor(tensor,closeUp||lowContrast?5.5:11);
+ // Adaptive lower gradient threshold and coarser 2x2 super-tiles reuse the same tensor with zero pixel re-reads.
+ if(adaptive&&candidates.length===0&&!closeUp&&!lowContrast)candidates=locateFromTensor(tensor,5.5);
+ if(!candidates.length)candidates=locateFromTensor(coarsenTensor(tensor),5.5,.42);
  const maxCands=Number.isFinite(deadline)?7:candidates.length;
  for(let ci=0;ci<Math.min(candidates.length,maxCands);ci++){
   if(ci>=2&&performance.now()>deadline)break;

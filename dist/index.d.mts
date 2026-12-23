@@ -10,7 +10,7 @@ export interface Barcode extends BarcodeRegion {
 }
 export interface ScanFrame {
   codes: ReadonlyArray<Barcode & { confirmed: boolean }>;
-  width: number; height: number; decodeMs: number; totalMs: number; engine: string;
+  width: number; height: number; decodeMs: number; totalMs: number; engine: string; brightness?: number;
 }
 export interface ScannerOptions {
   video: HTMLVideoElement;

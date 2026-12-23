@@ -4,6 +4,7 @@ const ready=initSIMD();
 let tracks=[],lastWidth=0,lastHeight=0,lastFormat='',lastEpoch=-1,seq=0,nextHistoryId=0;
 const references=new Map(),history=new Map();
 function luminance(rgba,w,h){const gray=new Uint8Array(w*h);for(let i=0,j=0;i<gray.length;i++,j+=4)gray[i]=(rgba[j]*77+rgba[j+1]*150+rgba[j+2]*29)>>8;return gray;}
+function meanBrightness(gray){let sum=0,n=0;for(let i=0;i<gray.length;i+=64){sum+=gray[i];n++;}return n?Math.round(sum/n):128;}
 function overlaps(a,b){const dx=b.cx-a.cx,dy=b.cy-a.cy,u=dx*Math.cos(a.theta)+dy*Math.sin(a.theta),v=-dx*Math.sin(a.theta)+dy*Math.cos(a.theta);return Math.cos(2*(a.theta-b.theta))>.9&&Math.abs(v)<a.height*.65&&Math.abs(u)+b.width*.4<a.width*.6;}
 function remember(gray,w,h,r,frame){const p=makePatch(gray,w,h,r);if(p)references.set(r.value,{patch:p,frame});}
 function recoverSignals(gray,w,h,candidates,raw,format,frame,now,historyMs=650){
@@ -56,12 +57,13 @@ self.onmessage=async({data:{rgba,regions,width,height,mode,format='inventory',cl
    return;
   }
   const gray=luminance(rgba,width,height);
+  const brightness=meanBrightness(gray);
   const result=scanFrame(gray,width,height,{tracks,trackOnly:false,format,closeUp,budgetMs:mode==='live'?budgetMs:Infinity});
   const direct=result.results.map(r=>({...r,source:'direct',evidence:[frame]}));
   for(const r of direct)remember(gray,width,height,r,frame);
   const fused=mode==='live'?recoverSignals(gray,width,height,result.candidates,direct,format,frame,start,historyMs):[];
   tracks=direct;
   for(const [v,r] of references)if(frame-r.frame>12)references.delete(v);
-  self.postMessage({...result,results:[...direct,...fused],width,height,ms:Math.round(performance.now()-start),mode,format,epoch,engine:engineType()});
+  self.postMessage({...result,results:[...direct,...fused],width,height,brightness,ms:Math.round(performance.now()-start),mode,format,epoch,engine:engineType()});
  } catch(e){self.postMessage({error:e.message,mode,format,epoch,needsFull:true});}
 };
