@@ -174,9 +174,22 @@ export function decodeGeneral(profile){
  }
  return [...found.values()].filter(x=>x.n>=2&&x.score>.75).sort((a,b)=>b.n-a.n||b.score-a.score)[0]??null;
 }
+function hasBarSignal(profile){
+ let lo=255,hi=0;for(let i=0;i<profile.length;i++){const v=profile[i];if(v<lo)lo=v;if(v>hi)hi=v;}
+ const range=hi-lo;if(range<16)return false;
+ const mid=lo+range*.5,hyst=range*.06;
+ let state=profile[0]<mid?-1:1,edges=0;
+ for(let i=1;i<profile.length;i++){
+  const v=profile[i];
+  if(state<0&&v>mid+hyst){state=1;edges++;}
+  else if(state>0&&v<mid-hyst){state=-1;edges++;}
+ }
+ return edges>=12;
+}
 export function decodeProfile(input,seed=null,format='inventory',verifyOnly=false){
  if(seed?.t!==undefined){const tracked=softProfile(input,seed,true);if(tracked?.value===seed.value&&tracked.score>=.78)return tracked;if(verifyOnly)return null;}
  if(format==='standard')return decodeGeneral(input);
+ if(!hasBarSignal(input))return null;
  const general=decodeGeneral(input);
  if(general&&/^\d{6}$/.test(general.value))return general;
  if(verifyOnly)return null;
@@ -277,14 +290,18 @@ export function scanRegion(gray,w,h,c,seed=null,format='inventory',verifyOnly=fa
 }
 // A close barcode may have unevenly faded bars or a slightly curved label.
 // Search adjacent bands and modest orientation offsets only after the normal fit fails.
-function recoverWide(gray,w,h,c,format){
+function recoverWide(gray,w,h,c,format,deadline=Infinity){
  const span=c.width/Math.min(w,h);if(span<.22||c.rank<12)return null;
  const theta=c.theta,ux=Math.cos(theta),uy=Math.sin(theta);
+ // Skip recovery if the candidate is clearly clipped by the frame edge (e.g. entering view).
+ const hw=c.width*.44;
+ if(c.cx-Math.abs(hw*ux)<-6||c.cx+Math.abs(hw*ux)>w+6||c.cy-Math.abs(hw*uy)<-6||c.cy+Math.abs(hw*uy)>h+6)return null;
  const variants=[
-  [-.065,-.30,1.12],[.065,.30,1.12],[.065,-.30,1.12],[-.065,.30,1.12],
-  [0,-.25,1.18],[0,.25,1.18],[0,0,1.18]
+  [0,0,1.18],[0,-.25,1.18],[0,.25,1.18],
+  [-.065,-.30,1.12],[.065,.30,1.12],[.065,-.30,1.12],[-.065,.30,1.12]
  ];
  for(const [angle,band,pad] of variants){
+  if(performance.now()>deadline)return null;
   const shift=band*c.height,r={...c,theta:theta+angle,cx:c.cx-shift*uy,cy:c.cy+shift*ux,width:c.width*pad};
   const d=scanRegion(gray,w,h,r,null,format,false,false);
   if(d&&d.score>=.80&&d.margin>=.08&&d.min>=.60)return{...d,...r};
@@ -296,7 +313,36 @@ function containsRegion(a,b){
  return Math.cos(2*(a.theta-b.theta))>.9&&Math.abs(v)<a.height*.6&&Math.abs(u)+b.width*.40<a.width*.58;
 }
 function sameRegion(a,b){return Math.hypot(a.cx-b.cx,a.cy-b.cy)<Math.min(a.width,b.width)*.30&&Math.cos(2*(a.theta-b.theta))>.87&&Math.abs(a.width-b.width)<Math.max(a.width,b.width)*.40;}
-function scanFrameCore(gray,w,h,{tracks=[],trackOnly=false,format='inventory',adaptive=true,closeUp=false,deferRecovery=false,lowContrast=false}={}){
+function recoverFrameCore(gray,w,h,candidates,format,adaptive,deadline){
+ const results=[];
+ if(performance.now()>deadline)return results;
+ for(const c of candidates.slice(0,3)){
+  if(performance.now()>deadline)return results;
+  const d=recoverWide(gray,w,h,c,format,deadline);
+  if(d){results.push(d);return results;}
+ }
+ // Retry dim imagery with a percentile stretch, only when normal decoding has failed and budget remains.
+ if(adaptive&&performance.now()<deadline){
+  const histogram=new Uint32Array(256);for(let i=0;i<gray.length;i+=8)histogram[gray[i]]++;
+  let lo=0,hi=255,n=0,goal=Math.ceil(gray.length/8*.025);
+  while(lo<255&&(n+=histogram[lo])<goal)lo++;n=0;while(hi>lo&&(n+=histogram[hi])<goal)hi--;
+  if(hi-lo<190&&hi-lo>10){
+   const lut=new Uint8Array(256);for(let i=0;i<256;i++)lut[i]=Math.max(0,Math.min(255,Math.round((i-lo)*255/(hi-lo))));
+   const enhanced=new Uint8Array(gray.length);for(let i=0;i<gray.length;i++)enhanced[i]=lut[gray[i]];
+   const ecands=locate(enhanced,w,h,8);
+   for(const c of ecands.slice(0,6)){
+    if(performance.now()>deadline)break;
+    if(results.some(r=>sameRegion(r,c)))continue;
+    const d=scanRegion(enhanced,w,h,c,null,format);if(d)results.push({...d,...c});
+   }
+   if(!results.length&&performance.now()<deadline){
+    for(const c of ecands.slice(0,2)){const d=recoverWide(enhanced,w,h,c,format,deadline);if(d){results.push(d);break;}}
+   }
+  }
+ }
+ return results;
+}
+function scanFrameCore(gray,w,h,{tracks=[],trackOnly=false,format='inventory',adaptive=true,closeUp=false,deferRecovery=false,lowContrast=false,deadline=Infinity}={}){
  const results=[];let candidates=[];
  // Verify recent regions against this frame's pixels; never return stale labels.
  if(trackOnly&&tracks.length){
@@ -307,27 +353,19 @@ function scanFrameCore(gray,w,h,{tracks=[],trackOnly=false,format='inventory',ad
  // Adaptive lower gradient threshold in low-contrast or dim scenes.
  if(adaptive&&candidates.length===0&&!closeUp&&!lowContrast)candidates=locate(gray,w,h,5.5);
  if(!candidates.length)candidates=locate(gray,w,h,5.5,Math.max(14,Math.round(Math.min(w,h)/48)),.42);
- for(const c of candidates){
+ const maxCands=Number.isFinite(deadline)?7:candidates.length;
+ for(let ci=0;ci<Math.min(candidates.length,maxCands);ci++){
+  if(ci>=2&&performance.now()>deadline)break;
+  const c=candidates[ci];
   if(results.some(r=>sameRegion(r,c)||containsRegion(r,c)))continue;
   const seed=tracks.find(t=>sameRegion(t,c));const d=scanRegion(gray,w,h,c,seed,format);
   if(d)results.push({...d,...c});
-  else if(c.merged&&!deferRecovery){const recovered=recoverWide(gray,w,h,c,format);if(recovered)results.push(recovered);}
+  else if(c.merged&&!deferRecovery&&performance.now()<deadline){const recovered=recoverWide(gray,w,h,c,format,deadline);if(recovered)results.push(recovered);}
   if(closeUp&&results.some(r=>r.width>Math.min(w,h)*.42))break;
  }
- // Try close-range band recovery only when the ordinary search did not succeed.
- if(!results.length&&!deferRecovery){for(const c of candidates.slice(0,3)){const d=recoverWide(gray,w,h,c,format);if(d){results.push(d);break;}}}
- // Retry dim imagery with a percentile stretch, only when normal decoding has failed.
- if(adaptive&&!results.length&&!deferRecovery){
-  const histogram=new Uint32Array(256);for(let i=0;i<gray.length;i+=8)histogram[gray[i]]++;
-  let lo=0,hi=255,n=0,goal=Math.ceil(gray.length/8*.025);
-  while(lo<255&&(n+=histogram[lo])<goal)lo++;n=0;while(hi>lo&&(n+=histogram[hi])<goal)hi--;
-  if(hi-lo<190&&hi-lo>10){
-   const lut=new Uint8Array(256);for(let i=0;i<256;i++)lut[i]=Math.max(0,Math.min(255,Math.round((i-lo)*255/(hi-lo))));
-   const enhanced=new Uint8Array(gray.length);for(let i=0;i<gray.length;i++)enhanced[i]=lut[gray[i]];
-   candidates=locate(enhanced,w,h,8);
-   for(const c of candidates){if(results.some(r=>sameRegion(r,c)))continue;const d=scanRegion(enhanced,w,h,c,null,format);if(d)results.push({...d,...c});}
-   if(!results.length){for(const c of candidates.slice(0,3)){const d=recoverWide(enhanced,w,h,c,format);if(d){results.push(d);break;}}}
-  }
+ // Try close-range band recovery and contrast stretch only when the ordinary search did not succeed.
+ if(!results.length&&!deferRecovery&&performance.now()<deadline){
+  results.push(...recoverFrameCore(gray,w,h,candidates,format,adaptive,deadline));
  }
  return{results,candidates,tracked:false};
 }
@@ -352,32 +390,43 @@ function pyramidScan(gray,w,h,options,target){
 }
 export function scanFrame(gray,w,h,options={}){
  const max=Math.max(w,h);
- if(!options.closeUp&&!options.trackOnly){
+ const deadline=Number.isFinite(options.budgetMs)?performance.now()+options.budgetMs:Infinity;
+ const opts={...options,deadline};
+ if(!opts.closeUp&&!opts.trackOnly){
   const hist=new Uint32Array(256);let count=0;for(let i=0;i<gray.length;i+=64){hist[gray[i]]++;count++;}
   let lo=0,hi=255,total=0;while(lo<255&&(total+=hist[lo])<count*.025)lo++;total=0;while(hi>lo&&(total+=hist[hi])<count*.025)hi--;
-  if(hi-lo<100&&hi-lo>10){const low=scanFrameCore(gray,w,h,{...options,lowContrast:true});if(low.results.length)return low;}
+  if(hi-lo<100&&hi-lo>10){const low=scanFrameCore(gray,w,h,{...opts,lowContrast:true});if(low.results.length)return low;}
  }
- if(options.closeUp){
-  if(max>850){const quick=pyramidScan(gray,w,h,options,700);if(quick.results.length)return quick;}
+ if(opts.closeUp){
+  if(max>850){const quick=pyramidScan(gray,w,h,opts,700);if(quick.results.length)return quick;}
   const tryCoarse=max>=520;
-  const result=scanFrameCore(gray,w,h,{...options,deferRecovery:tryCoarse});
+  const result=scanFrameCore(gray,w,h,{...opts,deferRecovery:tryCoarse});
   if(result.results.length)return result;
   // Heavily defocused close-ups on lenses without macro focus sharpen at a coarser pyramid level.
-  if(tryCoarse){
-   const coarse=pyramidScan(gray,w,h,options,420);
+  if(tryCoarse&&performance.now()<deadline){
+   const coarse=pyramidScan(gray,w,h,opts,420);
    if(coarse.results.length)return coarse;
-   return scanFrameCore(gray,w,h,options);
+   // Reuse already-located candidates for deferred recovery instead of re-running locate + scanRegion.
+   if(performance.now()<deadline){
+    const recovered=recoverFrameCore(gray,w,h,result.candidates,opts.format??'inventory',opts.adaptive??true,deadline);
+    if(recovered.length)return{...result,results:recovered};
+   }
   }
   return result;
  }
- const tryPyramid=max>850&&!options.trackOnly;
- const result=scanFrameCore(gray,w,h,{...options,deferRecovery:tryPyramid});
- if(!result.results.length&&tryPyramid){
-  const recovery=pyramidScan(gray,w,h,options,700);
+ const tryPyramid=max>850&&!opts.trackOnly;
+ const result=scanFrameCore(gray,w,h,{...opts,deferRecovery:tryPyramid});
+ if(!result.results.length&&tryPyramid&&performance.now()<deadline){
+  const recovery=pyramidScan(gray,w,h,opts,700);
   if(recovery.results.length)return recovery;
-  const coarse=pyramidScan(gray,w,h,options,420);
-  if(coarse.results.length)return coarse;
-  return scanFrameCore(gray,w,h,options);
+  if(performance.now()<deadline){
+   const coarse=pyramidScan(gray,w,h,opts,420);
+   if(coarse.results.length)return coarse;
+  }
+  if(performance.now()<deadline){
+   const recovered=recoverFrameCore(gray,w,h,result.candidates,opts.format??'inventory',opts.adaptive??true,deadline);
+   if(recovered.length)return{...result,results:recovered};
+  }
  }
  return result;
 }

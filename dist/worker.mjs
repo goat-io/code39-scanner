@@ -30,7 +30,7 @@ function recoverSignals(gray,w,h,candidates,raw,format,frame,now,historyMs=650){
  while(history.size>12)history.delete(history.keys().next().value);
  return found;
 }
-self.onmessage=async({data:{rgba,regions,width,height,mode,format='inventory',closeUp=false,epoch=0,historyMs=650}})=>{
+self.onmessage=async({data:{rgba,regions,width,height,mode,format='inventory',closeUp=false,epoch=0,historyMs=650,budgetMs}})=>{
  await ready;const start=performance.now(),frame=++seq;
  try {
   if(width!==lastWidth||height!==lastHeight||format!==lastFormat||epoch!==lastEpoch||mode!=='live'){
@@ -56,7 +56,7 @@ self.onmessage=async({data:{rgba,regions,width,height,mode,format='inventory',cl
    return;
   }
   const gray=luminance(rgba,width,height);
-  const result=scanFrame(gray,width,height,{tracks,trackOnly:false,format,closeUp});
+  const result=scanFrame(gray,width,height,{tracks,trackOnly:false,format,closeUp,budgetMs:mode==='live'?budgetMs:Infinity});
   const direct=result.results.map(r=>({...r,source:'direct',evidence:[frame]}));
   for(const r of direct)remember(gray,width,height,r,frame);
   const fused=mode==='live'?recoverSignals(gray,width,height,result.candidates,direct,format,frame,start,historyMs):[];
